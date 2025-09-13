@@ -1,103 +1,233 @@
-import Image from "next/image";
+'use client'; 
+
+import { useEffect, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
+import axios from "axios";
+
+import { Button } from "@/components/ui/button";
+import { toast, Toaster } from "sonner";
+import { Input } from "@/components/ui/input";
+import { Card } from "@/components/ui/card";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { ScrollArea } from '@/components/ui/scroll-area';
+
+interface Message {
+  id: string;
+  content: string;
+  role: 'user' | 'ai';
+  timestamp: Date;
+}
+
+const DynamicPdfViewer = dynamic(() => import('../components/ui/pdf-viewer').then(mod => mod.PdfViewer), {
+  ssr: false, // THIS IS THE KEY!
+  loading: () => (
+    <Card className="h-[calc(100vh-250px)] flex items-center justify-center text-gray-500">
+      Loading PDF viewer...
+    </Card>
+  ),
+});
 
 export default function Home() {
-  return (
-    <div className="font-sans grid grid-rows-[20px_1fr_20px] items-center justify-items-center min-h-screen p-8 pb-20 gap-16 sm:p-20">
-      <main className="flex flex-col gap-[32px] row-start-2 items-center sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol className="font-mono list-inside list-decimal text-sm/6 text-center sm:text-left">
-          <li className="mb-2 tracking-[-.01em]">
-            Get started by editing{" "}
-            <code className="bg-black/[.05] dark:bg-white/[.06] font-mono font-semibold px-1 py-0.5 rounded">
-              app/page.tsx
-            </code>
-            .
-          </li>
-          <li className="tracking-[-.01em]">
-            Save and see your changes instantly.
-          </li>
-        </ol>
+  const [pdfFile, setPdfFile] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Message[]>([
+    {
+      id: 'initial-ai',
+      content: 'Hello! Upload a PDF to start chatting about it.',
+      role: 'ai',
+      timestamp: new Date(),
+    },
+  ]);
+  const [inputMessage, setInputMessage] = useState<string>('');
+  const [isProcessingPdf, setIsProcessingPdf] = useState<boolean>(false);
+  const [activeCollectionName, setActiveCollectionName] = useState<string | null>(null);
 
-        <div className="flex gap-4 items-center flex-col sm:flex-row">
-          <a
-            className="rounded-full border border-solid border-transparent transition-colors flex items-center justify-center bg-foreground text-background gap-2 hover:bg-[#383838] dark:hover:bg-[#ccc] font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 sm:w-auto"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
+
+  const onFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        if (typeof reader.result === 'string') {
+          setPdfFile(reader.result);
+        }
+      };
+      reader.readAsDataURL(file);
+      setIsProcessingPdf(true);
+      setMessages((prevMessages) => [
+            ...prevMessages,
+            {
+              id: Date.now().toString() + '-upload-start',
+              content: `Uploading and processing "${file.name}"...`,
+              role: 'ai',
+              timestamp: new Date(),
+            },
+      ]);
+
+
+      const formData = new FormData();
+      formData.append('pdf', file);
+
+      const response = await axios.post("/api/upload-pdf",formData)
+      const result = response.data;
+      console.log('PDF upload and processing successful:', result);
+      toast.success("PDF Processed!",{
+        description: `Your PDF "${file.name}" is ready for chat.`
+      });
+      setMessages((prevMessages) => [
+          ...prevMessages,
+          {
+            id: Date.now().toString() + '-upload-success',
+            content: `PDF "${file.name}" processed and ready for chat! You can now ask questions!`,
+            role: 'ai',
+            timestamp: new Date(),
+          },
+      ]);
+      setIsProcessingPdf(false);
+      console.log(result.collectionName);
+      setActiveCollectionName(result.collectionName);
+    } 
+    else {
+      setPdfFile(null);
+      setActiveCollectionName(null);
+      setMessages((prevMessages) => [
+        ...prevMessages,
+        {
+          id: Date.now().toString() + '-clear',
+          content: 'PDF cleared.',
+          role: 'ai',
+          timestamp: new Date(),
+        }
+      ])
+    }
+  };
+
+  const handleSendMessage = async () => {
+    if (inputMessage.trim() === '') return;
+    if(!activeCollectionName){
+      toast.error("No PDF Loaded",{
+        description: "Please upload a PDF document first to start chatting.",
+        dismissible: true
+      })
+      return;
+    }
+
+    const newUserMessage: Message = {
+      id: Date.now().toString(),
+      content: inputMessage.trim(),
+      role: 'user',
+      timestamp: new Date(),
+    };
+
+    setMessages((prevMessages) => [...prevMessages, newUserMessage]);
+    setInputMessage('');
+
+    const response = await axios.post("/api/chat",{
+      query: inputMessage.trim(),
+      collectionName: activeCollectionName
+    })
+    const result = response.data;
+
+    const aiResponse: Message = {
+      id: Date.now().toString() + '-ai',
+      content: result.answer,
+      role: 'ai',
+      timestamp: new Date(),
+    };
+    setMessages((prevMessages) => [...prevMessages, aiResponse]);
+  };
+
+  const handleKeyPress = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter') {
+      handleSendMessage();
+    }
+  };
+
+  return (
+    <div className="flex h-screen bg-slate-50">
+      <Toaster richColors position="top-center" />
+      {/* Left Sidebar */}
+      <div className="w-[400px] border-r bg-white p-6 flex flex-col">
+        <div className="space-y-4 flex-grow">
+          {/* Upload Section */}
+          <Card className="p-4">
+            <h2 className="font-semibold mb-2">Upload PDF</h2>
+            <Input
+              type="file"
+              accept=".pdf"
+              className="cursor-pointer"
+              onChange={onFileChange}
+              disabled={isProcessingPdf}
             />
-            Deploy now
-          </a>
-          <a
-            className="rounded-full border border-solid border-black/[.08] dark:border-white/[.145] transition-colors flex items-center justify-center hover:bg-[#f2f2f2] dark:hover:bg-[#1a1a1a] hover:border-transparent font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 w-full sm:w-auto md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Read our docs
-          </a>
+          </Card>
+
+          {/* PDF Viewer */}
+          <div className="flex-1 min-h-0">
+            <DynamicPdfViewer pdfFile={pdfFile} />
+          </div>
         </div>
-      </main>
-      <footer className="row-start-3 flex gap-[24px] flex-wrap items-center justify-center">
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/file.svg"
-            alt="File icon"
-            width={16}
-            height={16}
-          />
-          Learn
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
-          />
-          Examples
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
-          />
-          Go to nextjs.org →
-        </a>
-      </footer>
+      </div>
+
+      {/* Chat Section */}
+      <div className="flex-1 flex flex-col h-full">
+        {/* Chat Header */}
+        <div className="p-6 border-b bg-white flex-shrink-0">
+          <h1 className="text-xl font-semibold">Chat with PDF</h1>
+          <p className="text-sm text-gray-500">Ask questions about your document</p>
+        </div>
+
+        {/* Messages Area */}
+        <ScrollArea className="flex-1 min-h-0 px-6 py-4">
+          <div className="space-y-4">
+            {messages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`flex gap-3 items-start ${msg.role === 'user' ? 'justify-end' : ''}`}
+              >
+                {msg.role === 'ai' && (
+                  <Avatar>
+                    <AvatarFallback>AI</AvatarFallback>
+                  </Avatar>
+                )}
+                <Card
+                  className={`p-4 max-w-[80%] ${
+                    msg.role === 'user' ? 'bg-primary text-primary-foreground' : ''
+                  } gap-2`}
+                >
+                  <p>{msg.content}</p>
+                  <span className="text-xs text-gray-500 block">
+                    {msg.timestamp.toLocaleTimeString()}
+                  </span>
+                </Card>
+                {msg.role === 'user' && (
+                  <Avatar>
+                    <AvatarFallback>You</AvatarFallback>
+                  </Avatar>
+                )}
+              </div>
+            ))}
+            <div ref={messagesEndRef} />
+          </div>
+        </ScrollArea>
+
+        {/* Input Area */}
+        <div className="p-6 border-t bg-white flex-shrink-0">
+          <div className="flex gap-2">
+            <Input
+              placeholder="Type your message..."
+              className="flex-1"
+              value={inputMessage} 
+              onChange={(e) => setInputMessage(e.target.value)}
+              onKeyPress={handleKeyPress}
+            />
+            <Button onClick={handleSendMessage}>Send</Button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
